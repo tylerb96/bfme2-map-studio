@@ -296,7 +296,7 @@ def unseen(args, folder, headless, timeout=None):
     env = openbfme.environment([])
     if headless:
         result = subprocess.run(args, env=env, cwd=openbfme.HOME, capture_output=True, text=True, encoding='utf-8',
-                                errors='replace', timeout=timeout or 600)
+                                errors='replace', timeout=timeout or 600, creationflags=openbfme.NO_WINDOW)
         return result.returncode, (result.stdout + result.stderr).splitlines()
     log = folder/'viewer.log'
     log.unlink(missing_ok=True)
@@ -393,13 +393,14 @@ class PictureServer:
         return [dict(name=n, file=f'{n}.png', size=shot['size'], view=v.describe())
                 for (n, v), shot in zip(views, resolved)]
 
-    def show(self, name, size=(1280, 800), switches=None, timeout=300):
+    def show(self, name, size=(1280, 800), switches=None, timeout=300, terrain_only=False):
         """Map `name` open in the viewer without a picture (to stream it): the viewer started or the map read
-        again only when needed, as picture() does. Its Surface (terrain, playable area)."""
-        self._open(name, [], size, switches, timeout)
+        again only when needed, as picture() does; `terrain_only`: only its ground changed since it was last read,
+        so only the terrain is built again (about a second; the objects stay). Its Surface."""
+        self._open(name, [], size, switches, timeout, terrain_only)
         return self.surface
 
-    def _open(self, name, shots, size, switches, timeout):
+    def _open(self, name, shots, size, switches, timeout, terrain_only=False):
         map_path = project.map_path(name)
         stat = map_path.stat()
         switches = dict(dict(marks=False), **(switches or {}))      # the marks are the viewer's, not the map's
@@ -411,7 +412,9 @@ class PictureServer:
             path, data, _, self.surface = prepare(name, shots=shots, size=size, views=switches,
                                                   extra=dict(serve=self.port))
             resolved = data['shots']
-            self._ask(dict(type='shots', scene=str(path), shots=resolved), timeout)
+            same_map = self.key is not None and self.key[0] == key[0] and self.key[3] == key[3]
+            self._ask(dict(type='shots', scene=str(path), shots=resolved, terrain_only=terrain_only and same_map),
+                      timeout)
         else:
             resolved = [shot_of(shot, self.surface.terrain, None) for shot in shots]
             self._ask(dict(type='shots', shots=resolved), timeout)

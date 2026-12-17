@@ -69,6 +69,10 @@ from pathlib import Path
 from mapworkshop.config import LOCAL, ROOT, base_game_dir, setting
 from mapworkshop.native import engine_adapter, engine_bundle
 
+# Godot's console build started from a program with no console of its own (the Map Forge app) opens a console
+# window unless told not to; a headless run shows nothing either way.
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
 SOURCE = Path(__file__).resolve().parent/'openbfme-godot'
 HOME = LOCAL/'openbfme'
 TOOLS, BUILD, PROJECT, VIEWER, ASSETS, MAPS, APPDATA, LOGS = (HOME/n for n in ('tools', 'build', 'project', 'viewer', 'assets',
@@ -285,7 +289,8 @@ def _import(project, console, changed, label, progress=print):
         listed.write_text('res://openbfme.gdextension\n', encoding='utf-8')
     progress(f'Importing {label}...')
     result = subprocess.run([str(console), '--headless', '--path', str(project), '--import'], env=environment([]),
-                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=1200)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=1200,
+                            creationflags=NO_WINDOW)
     if result.returncode:
         log = LOGS/f'import-{project.name}.log'
         log.write_text(result.stdout + result.stderr, encoding='utf-8')
@@ -802,7 +807,8 @@ def check(project, progress=print, download=False, seconds=5, timeout=600):
     result = subprocess.run([str(console), '--headless', '--path', str(PROJECT), '--', '--auto', f'--map={key}',
                              f'--advance={seconds}', '--no-intro', '--no-update-check',
                              *[f'--asset-pack={folder}' for folder in asset_packs()]], env=env, cwd=HOME,
-                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout)
+                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
+                            creationflags=NO_WINDOW)
     log = LOGS/f'check-{project.id}.log'
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(result.stdout + result.stderr, encoding='utf-8')

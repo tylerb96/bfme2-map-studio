@@ -75,6 +75,8 @@ var _views := {}              # View key -> on
 var _link: Link
 var _stream: Streamer         # the picture server's live stream (stream and camera messages)
 var _stream_fps := 30
+var _stream_size := Vector2i.ZERO
+var _page_camera := {}        # the page's last camera message: placed again after shots or a map read again
 var _mode := "edit"           # "edit": the orbit camera; "photo": the free camera with its lens; "test": the game runs
 var _test: TestMode           # the game in Test mode
 var _right_at := Vector2.INF  # where a right press was, in Test mode: a click there is an order
@@ -707,7 +709,8 @@ func _take_shot() -> void:
 			_send({"type": "shots_done", "failed": _shot_failed})
 			_shot_failed = false
 			_serve_fps = Engine.max_fps
-			Engine.max_fps = _stream_fps if _streaming() else IDLE_FPS      # else waiting: the card mostly idle
+			Engine.max_fps = IDLE_FPS                  # waiting for the next batch: the card mostly idle
+			_resume_stream()
 		else:
 			get_tree().quit(1 if _shot_failed else 0)
 	else:
@@ -728,6 +731,40 @@ func _streaming() -> bool:
 	return _stream != null and _stream.on
 
 
+## After a batch of shots or a map read again: the stream's window size and the page's camera back, frames again.
+func _resume_stream() -> void:
+	if not _streaming():
+		return
+	if _stream_size != Vector2i.ZERO:
+		get_window().size = _stream_size
+	_fixed = true
+	if not _page_camera.is_empty():
+		_serve_camera(_page_camera)
+	_stream.paused = false
+	Engine.max_fps = _stream_fps
+
+
+## The terrain alone read again (an edit that changed only the ground): the scene and its surface, the terrain built
+## in place of the old one; the objects stay as they are. About a second where the whole map takes five.
+func _reload_terrain(path: String) -> void:
+	var started := Time.get_ticks_msec()
+	var previous := _scene_path
+	_scene_path = path
+	if not _read_scene():
+		_scene_path = previous
+		_send({"type": "reload_failed", "error": "the scene could not be read"})
+		return
+	_orbit.surface = _surface
+	_fly.surface = _surface
+	if not _build_terrain():
+		_send({"type": "reload_failed", "error": "the terrain did not build"})
+		return
+	_overlays.build(_surface, Vector2(_scene.playable[0], _scene.playable[1]), int(_scene.surface.border))
+	_overlays.set_starts(_scene.get("starts", []), _surface)
+	_apply_views()
+	print("VIEWER terrain reloaded %s in %d ms" % [_scene.map, Time.get_ticks_msec() - started])
+
+
 ## The live stream on or off (stream: on, size [w, h], fps, quality): the window at the page's size, the camera
 ## where the page's camera messages put it, every frame sent (Streamer).
 func _serve_stream(message: Dictionary) -> void:
@@ -739,7 +776,9 @@ func _serve_stream(message: Dictionary) -> void:
 	if _stream == null:
 		_stream = Streamer.new(_link, get_viewport())
 	var size: Array = message.get("size", [1280, 800])
-	get_window().size = Vector2i(int(size[0]), int(size[1]))
+	_stream_size = Vector2i(int(size[0]), int(size[1]))
+	if _shots.is_empty():
+		get_window().size = _stream_size
 	if _mode != "edit":
 		_set_mode("edit")
 	_fixed = true
@@ -751,7 +790,12 @@ func _serve_stream(message: Dictionary) -> void:
 ## size): the frames drawn from it carry its number.
 func _serve_camera(message: Dictionary) -> void:
 	if message.has("size"):
-		get_window().size = Vector2i(int(message.size[0]), int(message.size[1]))
+		_stream_size = Vector2i(int(message.size[0]), int(message.size[1]))
+	_page_camera = message
+	if not _shots.is_empty():
+		return                                         # placed once the shots are taken (_resume_stream)
+	if message.has("size"):
+		get_window().size = _stream_size
 	_fixed = true
 	OrbitCamera.place(_camera, _vec(message.eye), _vec(message.target), float(message.fov), 0.0,
 		float(message.get("near", 10.0)), float(message.get("far", 50000.0)))
@@ -763,12 +807,17 @@ func _serve_camera(message: Dictionary) -> void:
 ## the shots taken as the scene's are, answered with shots_done.
 func _serve_shots(message: Dictionary) -> void:
 	Engine.max_fps = _serve_fps
-	if message.has("scene"):
+	if message.has("scene") and bool(message.get("terrain_only", false)):
+		_reload_terrain(String(message.scene))
+	elif message.has("scene"):
 		_reload(String(message.scene), true, "")
 	_shots = (message.get("shots", []) as Array).duplicate()
 	if _shots.is_empty():
 		_send({"type": "shots_done", "failed": false})
+		_resume_stream()
 		return
+	if _stream != null:
+		_stream.paused = true                          # the stream's frames would show the shots' views
 	_photo.taps = 256
 	_next_shot(int(message.get("frames", WARMUP_FRAMES if message.has("scene") else SHOT_FRAMES)))
 

@@ -12,6 +12,8 @@ extends RefCounted
 const IN_FLIGHT := 4
 
 var on := false
+## Shots are being taken (PictureServer.picture): no frames meanwhile.
+var paused := false
 var quality := 0.7
 ## The camera's number from the page (its camera message), sent back with the frames drawn from it.
 var camera := 0
@@ -40,7 +42,7 @@ func stop() -> void:
 
 
 func _drawn() -> void:
-	if not on or _busy >= IN_FLIGHT:
+	if not on or paused or _busy >= IN_FLIGHT:
 		return
 	var tagged := camera
 	var texture := _viewport.get_texture()
