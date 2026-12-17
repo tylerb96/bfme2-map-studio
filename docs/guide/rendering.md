@@ -43,6 +43,19 @@ changed (a new build) or another map is built again in place first (about
 ten seconds). The viewer waits at four frames a second between pictures and
 quits when the program that started it closes the link or ends.
 
+The same server can stream the view live, for an editor that shows the map as
+the engine draws it while you work. `show(name)` opens a map without taking a
+picture; `stream(True, size, fps, quality, on_frame)` starts the frames, each
+a JPEG handed to `on_frame(message, jpeg)` on the link's reader thread (the
+message carries the camera's number and the frame's size); `camera(number,
+eye, target, fov)` moves the camera, and the frames drawn from it carry its
+number, so a page can drop frames from an older camera. After an edit that
+changed only the ground, `show(name, terrain_only=True)` builds the terrain
+again and keeps the objects (about a second instead of five). The stream
+pauses while the viewer takes pictures and comes back at the same size and
+camera. Godot's console build is started without a console window, so a
+program with no console of its own (a desktop app) doesn't open one.
+
 ## Local art packs
 
 Set a top-level `asset_packs` list in `local/config.toml` to use replacement
