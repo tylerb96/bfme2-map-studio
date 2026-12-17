@@ -73,6 +73,8 @@ var _overlays: Overlays
 var _objects_node: Node3D     # the object layer, beside the terrain so that the terrain alone can be built again
 var _views := {}              # View key -> on
 var _link: Link
+var _stream: Streamer         # the picture server's live stream (stream and camera messages)
+var _stream_fps := 30
 var _mode := "edit"           # "edit": the orbit camera; "photo": the free camera with its lens; "test": the game runs
 var _test: TestMode           # the game in Test mode
 var _right_at := Vector2.INF  # where a right press was, in Test mode: a click there is an order
@@ -705,7 +707,7 @@ func _take_shot() -> void:
 			_send({"type": "shots_done", "failed": _shot_failed})
 			_shot_failed = false
 			_serve_fps = Engine.max_fps
-			Engine.max_fps = IDLE_FPS                  # waiting for the next batch: the card mostly idle
+			Engine.max_fps = _stream_fps if _streaming() else IDLE_FPS      # else waiting: the card mostly idle
 		else:
 			get_tree().quit(1 if _shot_failed else 0)
 	else:
@@ -720,6 +722,41 @@ var _serve_fps := 0
 
 func _serving() -> bool:
 	return _scene.get("serve") != null and _scene.get("port") == null
+
+
+func _streaming() -> bool:
+	return _stream != null and _stream.on
+
+
+## The live stream on or off (stream: on, size [w, h], fps, quality): the window at the page's size, the camera
+## where the page's camera messages put it, every frame sent (Streamer).
+func _serve_stream(message: Dictionary) -> void:
+	if not bool(message.get("on", true)):
+		if _stream != null:
+			_stream.stop()
+		Engine.max_fps = IDLE_FPS
+		return
+	if _stream == null:
+		_stream = Streamer.new(_link, get_viewport())
+	var size: Array = message.get("size", [1280, 800])
+	get_window().size = Vector2i(int(size[0]), int(size[1]))
+	if _mode != "edit":
+		_set_mode("edit")
+	_fixed = true
+	_stream_fps = int(message.get("fps", 30))
+	_stream.start(_stream_fps, float(message.get("quality", 0.7)))
+
+
+## The page's camera (camera: number, eye, target, fov across, near, far; size [w, h] when the page's view changed
+## size): the frames drawn from it carry its number.
+func _serve_camera(message: Dictionary) -> void:
+	if message.has("size"):
+		get_window().size = Vector2i(int(message.size[0]), int(message.size[1]))
+	_fixed = true
+	OrbitCamera.place(_camera, _vec(message.eye), _vec(message.target), float(message.fov), 0.0,
+		float(message.get("near", 10.0)), float(message.get("far", 50000.0)))
+	if _stream != null:
+		_stream.camera = int(message.get("camera", 0))
 
 
 ## A batch of shots from the picture server: the map read again first when it names a scene (it changed), then
@@ -1082,6 +1119,10 @@ func _serve_link() -> void:
 				_go_to_view(message)
 			"shots":
 				_serve_shots(message)
+			"stream":
+				_serve_stream(message)
+			"camera":
+				_serve_camera(message)
 			"reload":
 				_reload(String(message.get("scene", _scene_path)), bool(message.get("new_map", false)),
 					String(message.get("what", "")))

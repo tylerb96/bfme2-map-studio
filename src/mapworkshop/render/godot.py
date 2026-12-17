@@ -359,15 +359,23 @@ class PictureServer:
     - Later pictures go over the link, and come in about a second.
     - The map is read again first only when its file changed (a new build) or another map is asked for.
 
+    It also streams the view live (an editor showing the engine's picture): show() opens a map without a picture,
+    stream() starts or stops the frames, each handed to on_frame(message, jpeg bytes) on the link's reader thread,
+    message {camera, w, h, n}; camera() moves the camera, and the frames drawn from it carry its number.
+
     close() ends the viewer; so does the end of this process, because the viewer quits when its link closes.
-    One picture at a time: callers in several threads hold their own lock."""
+    One picture at a time: callers in several threads hold their own lock (camera() and stream() may come from
+    any thread)."""
 
     def __init__(self, progress=print):
+        import threading
         self.progress = progress
         self.hidden = self.listener = self.link = None
         self.key = self.surface = self.scene = None
         self.port = 0
-        self.buffer = b''
+        self.on_frame = None
+        self.messages = None
+        self._sending = threading.Lock()
 
     def alive(self):
         """The viewer is running, linked, and ready for the next picture."""
@@ -379,12 +387,23 @@ class PictureServer:
         from mapworkshop.render.camera import TopView
         out = Path(out).resolve()
         out.mkdir(parents=True, exist_ok=True)
+        shots = [dict(path=out/f'{n}.png', view=v, size=None if isinstance(v, TopView) else size, scale=2.0)
+                 for n, v in views]
+        resolved = self._open(name, shots, size, switches, timeout)
+        return [dict(name=n, file=f'{n}.png', size=shot['size'], view=v.describe())
+                for (n, v), shot in zip(views, resolved)]
+
+    def show(self, name, size=(1280, 800), switches=None, timeout=300):
+        """Map `name` open in the viewer without a picture (to stream it): the viewer started or the map read
+        again only when needed, as picture() does. Its Surface (terrain, playable area)."""
+        self._open(name, [], size, switches, timeout)
+        return self.surface
+
+    def _open(self, name, shots, size, switches, timeout):
         map_path = project.map_path(name)
         stat = map_path.stat()
         switches = dict(dict(marks=False), **(switches or {}))      # the marks are the viewer's, not the map's
         key = (str(map_path.resolve()), stat.st_mtime_ns, stat.st_size, tuple(sorted(switches.items())))
-        shots = [dict(path=out/f'{n}.png', view=v, size=None if isinstance(v, TopView) else size, scale=2.0)
-                 for n, v in views]
         if not self.alive():
             self.close()
             resolved = self._start(name, shots, size, switches, timeout)
@@ -397,11 +416,28 @@ class PictureServer:
             resolved = [shot_of(shot, self.surface.terrain, None) for shot in shots]
             self._ask(dict(type='shots', shots=resolved), timeout)
         self.key = key
-        return [dict(name=n, file=f'{n}.png', size=shot['size'], view=v.describe())
-                for (n, v), shot in zip(views, resolved)]
+        return resolved
+
+    def stream(self, on=True, size=(1280, 800), fps=30, quality=0.7, on_frame=None):
+        """The live frames on (each to on_frame) or off. The map is the last one shown or pictured."""
+        if on_frame is not None:
+            self.on_frame = on_frame
+        self._send(dict(type='stream', on=bool(on), size=[int(size[0]), int(size[1])], fps=int(fps),
+                        quality=float(quality)))
+
+    def camera(self, number, eye, target, fov, near=10.0, far=50000.0, size=None):
+        """The camera at `eye` looking at `target` (map coordinates: x east, y north, z up), `fov` degrees across;
+        the frames drawn from it carry `number`. `size` [w, h] resizes the view."""
+        message = dict(type='camera', camera=int(number), eye=[float(v) for v in eye],
+                       target=[float(v) for v in target], fov=float(fov), near=float(near), far=float(far))
+        if size:
+            message['size'] = [int(size[0]), int(size[1])]
+        self._send(message)
 
     def _start(self, name, shots, size, switches, timeout):
+        import queue
         import socket
+        import threading
         import time
         from mapworkshop.native.debugger import start_hidden
         remove_copies()
@@ -421,53 +457,98 @@ class PictureServer:
                                     f'--scene={path}'], openbfme.environment([]), openbfme.HOME)
         self.listener.settimeout(0.25)
         until = time.monotonic() + 60
-        while self.link is None:
+        link = None
+        while link is None:
             try:
-                self.link, _ = self.listener.accept()
+                link, _ = self.listener.accept()
             except (TimeoutError, socket.timeout):
                 if self.hidden.poll() is not None or time.monotonic() > until:
                     self._failed('the Godot viewer did not start')
-        self.link.settimeout(0.25)
-        self._wait(timeout)
+        link.settimeout(0.25)
+        self.messages = queue.Queue()
+        self.link = link
+        threading.Thread(target=self._read, args=(link, self.messages), daemon=True,
+                         name='picture-server-link').start()
+        self._wait(timeout, 'shots_done' if shots else 'ready')
         return data['shots']
 
-    def _ask(self, message, timeout):
-        try:
-            self.link.sendall((json.dumps(message) + '\n').encode('utf-8'))
-        except OSError:
-            self._failed('the Godot viewer has gone')
-        self._wait(timeout)
-
-    def _wait(self, timeout):
-        """Until the viewer answers shots_done (RuntimeError when a shot failed, the viewer ended or the time ran
-        out)."""
+    def _read(self, link, messages):
+        """The link's reader: frames to on_frame, every other message to `messages`; None there when it closed."""
         import socket
-        import time
-        until = time.monotonic() + timeout
+        buffer = bytearray()
+        frame = None                                  # a frame's message while its bytes come in
         while True:
-            while b'\n' in self.buffer:
-                line, self.buffer = self.buffer.split(b'\n', 1)
-                try:
-                    message = json.loads(line)
-                except ValueError:
-                    continue
-                if message.get('type') == 'shots_done':
-                    if message.get('failed'):
-                        raise RuntimeError(f'a picture failed: see {self.scene.parent/"viewer.log"}')
-                    return
-            if self.hidden.poll() is not None:
-                self._failed(f'the Godot viewer ended with {self.hidden.poll()}')
-            if time.monotonic() > until:
-                self._failed(f'no picture within {timeout} s')
             try:
-                got = self.link.recv(65536)
+                got = link.recv(1 << 20)
             except (TimeoutError, socket.timeout):
                 continue
             except OSError:
                 got = b''
             if not got:
+                messages.put(None)
+                return
+            buffer += got
+            while True:
+                if frame is not None:
+                    if len(buffer) < frame['bytes']:
+                        break
+                    data = bytes(buffer[:frame['bytes']])
+                    del buffer[:frame['bytes']]
+                    if self.on_frame is not None:
+                        try:
+                            self.on_frame(frame, data)
+                        except Exception:              # the page's side; the link goes on
+                            pass
+                    frame = None
+                    continue
+                if b'\n' not in buffer:
+                    break
+                end = buffer.index(b'\n')
+                line = bytes(buffer[:end])
+                del buffer[:end + 1]
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if message.get('type') == 'frame':
+                    frame = message
+                else:
+                    messages.put(message)
+
+    def _send(self, message):
+        if self.link is None:
+            raise RuntimeError('the Godot viewer is not running')
+        try:
+            with self._sending:
+                self.link.sendall((json.dumps(message) + '\n').encode('utf-8'))
+        except OSError:
+            self._failed('the Godot viewer has gone')
+
+    def _ask(self, message, timeout):
+        self._send(message)
+        self._wait(timeout)
+
+    def _wait(self, timeout, answer='shots_done'):
+        """Until the viewer answers `answer` (RuntimeError when a shot failed, the viewer ended or the time ran
+        out)."""
+        import queue
+        import time
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                message = self.messages.get(timeout=0.25)
+            except queue.Empty:
+                if self.hidden.poll() is not None:
+                    self._failed(f'the Godot viewer ended with {self.hidden.poll()}')
+                if time.monotonic() > until:
+                    self._failed(f'no picture within {timeout} s')
+                continue
+            if message is None:
                 self._failed('the Godot viewer closed its link')
-            self.buffer += got
+            if message.get('type') == answer:
+                if message.get('failed'):
+                    raise RuntimeError(f'a picture failed: see {self.scene.parent/"viewer.log"}')
+                return
 
     def _failed(self, why):
         log = self.scene.parent/'viewer.log' if self.scene else None
@@ -490,7 +571,6 @@ class PictureServer:
             remove_copies()
         self.hidden = self.listener = self.link = None
         self.key = None
-        self.buffer = b''
 
 
 def top_picture(name, size):

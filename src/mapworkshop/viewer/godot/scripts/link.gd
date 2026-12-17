@@ -19,6 +19,15 @@ func send(message: Dictionary) -> void:
 	_flush()
 
 
+## A message followed by `data`, its "bytes" long (the stream's frames: Streamer). Dropped when not connected.
+func send_bytes(message: Dictionary, data: PackedByteArray) -> void:
+	_flush()
+	if _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED or not _queue.is_empty():
+		return
+	_peer.put_data((JSON.stringify(message) + "\n").to_utf8_buffer())
+	_peer.put_data(data)
+
+
 func _flush() -> void:
 	if _peer.get_status() != StreamPeerTCP.STATUS_CONNECTED:
 		return
