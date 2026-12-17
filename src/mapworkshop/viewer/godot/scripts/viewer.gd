@@ -18,6 +18,11 @@
 ## each saved in turn once it has settled, the viewer closing after the last; the overlays then
 ## come in the scene (walkable, flow), worked out in Python, as there is no companion.
 ##
+## Serving pictures (render.godot.PictureServer; the scene's serve: a port, and no companion): after the scene's shots
+## the viewer stays open, its map built, and takes the shots each "shots" message on that port brings, the map read
+## again first when the message names a scene (a new build or another map); each batch answered with shots_done.
+## The link's closing ends it, so it never outlives the program that started it.
+##
 ## The scene can also ask for a fixed view (mw render's, resolved in Python), points to project through it (probes:
 ## each printed with where Python puts it), a screenshot to save, or a check (headless: open the map, print the
 ## result, quit). Without --scene it only checks that the assembly brought what it needs, prints "VIEWER ready" or
@@ -250,6 +255,11 @@ func _build_stage() -> void:
 		var code := _link.open(int(_scene.port))
 		if code != OK:
 			_fail("cannot reach the companion on port %d: %s" % [int(_scene.port), error_string(code)])
+	elif _scene.get("serve") != null:                  # serving pictures (PictureServer): a link without the frame
+		_link = Link.new()
+		var code := _link.open(int(_scene.serve))
+		if code != OK:
+			_fail("cannot reach the picture server on port %d: %s" % [int(_scene.serve), error_string(code)])
 
 
 func _queue_pack_reload() -> void:
@@ -691,9 +701,39 @@ func _take_shot() -> void:
 	elif _save(String(shot.path)) != OK:
 		_shot_failed = true
 	if _shots.is_empty():
-		get_tree().quit(1 if _shot_failed else 0)
+		if _serving():
+			_send({"type": "shots_done", "failed": _shot_failed})
+			_shot_failed = false
+			_serve_fps = Engine.max_fps
+			Engine.max_fps = IDLE_FPS                  # waiting for the next batch: the card mostly idle
+		else:
+			get_tree().quit(1 if _shot_failed else 0)
 	else:
 		_next_shot(SHOT_FRAMES)
+
+
+## Serving pictures: the viewer stays open between batches of shots (PictureServer), drawing IDLE_FPS frames a
+## second while it waits (_serve_fps: its limit while it works).
+const IDLE_FPS := 4
+var _serve_fps := 0
+
+
+func _serving() -> bool:
+	return _scene.get("serve") != null and _scene.get("port") == null
+
+
+## A batch of shots from the picture server: the map read again first when it names a scene (it changed), then
+## the shots taken as the scene's are, answered with shots_done.
+func _serve_shots(message: Dictionary) -> void:
+	Engine.max_fps = _serve_fps
+	if message.has("scene"):
+		_reload(String(message.scene), true, "")
+	_shots = (message.get("shots", []) as Array).duplicate()
+	if _shots.is_empty():
+		_send({"type": "shots_done", "failed": false})
+		return
+	_photo.taps = 256
+	_next_shot(int(message.get("frames", WARMUP_FRAMES if message.has("scene") else SHOT_FRAMES)))
 
 
 ## A frame of Photo mode: the keys fly the camera, the lens goes to the effect, the bar and the framing aids show them.
@@ -1040,6 +1080,8 @@ func _serve_link() -> void:
 				_frame.bar.set_views(message.items, message.free)
 			"view":
 				_go_to_view(message)
+			"shots":
+				_serve_shots(message)
 			"reload":
 				_reload(String(message.get("scene", _scene_path)), bool(message.get("new_map", false)),
 					String(message.get("what", "")))

@@ -34,6 +34,15 @@ settings).
 To render single objects or a collage of them, see `mw item` and `mw items` in
 [finding assets](finding-assets.md#looking-mw-item-and-mw-items).
 
+A program that asks for pictures again and again (an editor's "show it as the
+game draws it" button) can keep the viewer open between them with
+`render.godot.PictureServer`. Its first `picture()` starts the viewer unseen,
+as `mw render` does; later ones go to the open viewer over a local socket. A
+new angle on the same map comes in about a second, and a map whose file
+changed (a new build) or another map is built again in place first (about
+ten seconds). The viewer waits at four frames a second between pictures and
+quits when the program that started it closes the link or ends.
+
 ## Local art packs
 
 Set a top-level `asset_packs` list in `local/config.toml` to use replacement

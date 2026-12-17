@@ -177,6 +177,67 @@ def run_hidden(command, env, cwd, timeout):
         u.CloseDesktop(desktop)
 
 
+class Hidden:
+    """A program left running on a hidden desktop of its own (start_hidden): poll() is its exit code or None while
+    it runs, stop() ends it (if it still runs) and lets the desktop go."""
+
+    def __init__(self, process, thread, desktop):
+        self.process, self.thread, self.desktop = process, thread, desktop
+
+    @staticmethod
+    def _kernel():
+        k = kernel32()
+        k.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+        k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+        return k
+
+    def poll(self):
+        k = self._kernel()
+        if self.process is None:
+            return -1
+        if k.WaitForSingleObject(self.process, 0) != 0:                         # still running
+            return None
+        code = wt.DWORD()
+        k.GetExitCodeProcess(self.process, ctypes.byref(code))
+        return code.value
+
+    def stop(self):
+        if self.process is None:
+            return
+        k = self._kernel()
+        if self.poll() is None:
+            k.TerminateProcess(self.process, 1)
+            k.WaitForSingleObject(self.process, 5000)
+        k.CloseHandle(self.process)
+        k.CloseHandle(self.thread)
+        ctypes.WinDLL('user32', use_last_error=True).CloseDesktop(self.desktop)
+        self.process = None
+
+
+def start_hidden(command, env, cwd):
+    """Start `command` (a list) on a hidden desktop of its own, as run_hidden does, without waiting for it: a
+    Hidden, which the caller stops."""
+    import subprocess
+    k = kernel32()
+    k.WaitForSingleObject.argtypes = [wt.HANDLE, wt.DWORD]
+    k.GetExitCodeProcess.argtypes = [wt.HANDLE, ctypes.POINTER(wt.DWORD)]
+    k.TerminateProcess.argtypes = [wt.HANDLE, wt.UINT]
+    u = ctypes.WinDLL('user32', use_last_error=True)
+    u.CloseDesktop.argtypes = [wt.HANDLE]
+    desktop, name = hidden_desktop()
+    si, pi = STARTUPINFO(), PROCESS_INFORMATION()
+    si.cb = ctypes.sizeof(si)
+    si.d = name
+    block = ctypes.create_unicode_buffer(''.join(f'{key}={value}\0' for key, value in env.items()) + '\0')
+    line = ctypes.create_unicode_buffer(subprocess.list2cmdline([str(part) for part in command]))
+    CREATE_UNICODE_ENVIRONMENT, CREATE_NO_WINDOW = 0x400, 0x08000000
+    if not k.CreateProcessW(None, line, None, None, False, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW, block,
+                            str(cwd), ctypes.byref(si), ctypes.byref(pi)):
+        u.CloseDesktop(desktop)
+        raise RuntimeError(f'Starting {command[0]} failed (Windows error {ctypes.get_last_error()})')
+    return Hidden(pi.hProcess, pi.hThread, desktop)
+
+
 def combine(handlers):
     """One breakpoint handler that runs several: each keeps running while it
     returns True (or a remote call with 'keep'); their remote calls run as

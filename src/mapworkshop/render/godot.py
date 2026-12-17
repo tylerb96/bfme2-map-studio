@@ -349,6 +349,150 @@ def render(name, views, out, size=(1600, 1200), top_scale=2.0, switches=None, pr
     return [dict(name=n, file=f'{n}.png', size=shot['size'], view=v.describe()) for (n, v), shot in zip(views, resolved)]
 
 
+class PictureServer:
+    """render() without starting the viewer for every picture. shoot() starts the Godot viewer for each batch of
+    shots, so every picture pays for the engine starting, the archives mounted and the map built (ten seconds and
+    more). A PictureServer keeps the viewer open on a hidden desktop between pictures (the scene's serve: viewer.gd
+    stays open and takes the shots each message brings).
+
+    - The first picture() starts the viewer with its shots.
+    - Later pictures go over the link, and come in about a second.
+    - The map is read again first only when its file changed (a new build) or another map is asked for.
+
+    close() ends the viewer; so does the end of this process, because the viewer quits when its link closes.
+    One picture at a time: callers in several threads hold their own lock."""
+
+    def __init__(self, progress=print):
+        self.progress = progress
+        self.hidden = self.listener = self.link = None
+        self.key = self.surface = self.scene = None
+        self.port = 0
+        self.buffer = b''
+
+    def alive(self):
+        """The viewer is running, linked, and ready for the next picture."""
+        return self.hidden is not None and self.hidden.poll() is None and self.link is not None
+
+    def picture(self, name, views, out, size=(1600, 1200), switches=None, timeout=300):
+        """Each (name, view) of map `name` as out/<name>.png, as render() draws it (without its walkability and
+        flow overlays or a time); [{name, file, size, view}] as render() returns."""
+        from mapworkshop.render.camera import TopView
+        out = Path(out).resolve()
+        out.mkdir(parents=True, exist_ok=True)
+        map_path = project.map_path(name)
+        stat = map_path.stat()
+        switches = dict(dict(marks=False), **(switches or {}))      # the marks are the viewer's, not the map's
+        key = (str(map_path.resolve()), stat.st_mtime_ns, stat.st_size, tuple(sorted(switches.items())))
+        shots = [dict(path=out/f'{n}.png', view=v, size=None if isinstance(v, TopView) else size, scale=2.0)
+                 for n, v in views]
+        if not self.alive():
+            self.close()
+            resolved = self._start(name, shots, size, switches, timeout)
+        elif key != self.key:
+            path, data, _, self.surface = prepare(name, shots=shots, size=size, views=switches,
+                                                  extra=dict(serve=self.port))
+            resolved = data['shots']
+            self._ask(dict(type='shots', scene=str(path), shots=resolved), timeout)
+        else:
+            resolved = [shot_of(shot, self.surface.terrain, None) for shot in shots]
+            self._ask(dict(type='shots', shots=resolved), timeout)
+        self.key = key
+        return [dict(name=n, file=f'{n}.png', size=shot['size'], view=v.describe())
+                for (n, v), shot in zip(views, resolved)]
+
+    def _start(self, name, shots, size, switches, timeout):
+        import socket
+        import time
+        from mapworkshop.native.debugger import start_hidden
+        remove_copies()
+        openbfme.assets(self.progress)
+        gui, console = openbfme.assemble(self.progress)
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(('127.0.0.1', 0))
+        self.listener.listen(1)
+        self.port = self.listener.getsockname()[1]
+        path, data, _, self.surface = prepare(name, shots=shots, size=size, views=switches,
+                                              extra=dict(serve=self.port))
+        self.scene = path
+        self.progress(f'Starting the Godot viewer for {data["title"]}...')
+        log = path.parent/'viewer.log'
+        log.unlink(missing_ok=True)
+        self.hidden = start_hidden([str(console), '--log-file', str(log), '--path', str(openbfme.VIEWER), '--',
+                                    f'--scene={path}'], openbfme.environment([]), openbfme.HOME)
+        self.listener.settimeout(0.25)
+        until = time.monotonic() + 60
+        while self.link is None:
+            try:
+                self.link, _ = self.listener.accept()
+            except (TimeoutError, socket.timeout):
+                if self.hidden.poll() is not None or time.monotonic() > until:
+                    self._failed('the Godot viewer did not start')
+        self.link.settimeout(0.25)
+        self._wait(timeout)
+        return data['shots']
+
+    def _ask(self, message, timeout):
+        try:
+            self.link.sendall((json.dumps(message) + '\n').encode('utf-8'))
+        except OSError:
+            self._failed('the Godot viewer has gone')
+        self._wait(timeout)
+
+    def _wait(self, timeout):
+        """Until the viewer answers shots_done (RuntimeError when a shot failed, the viewer ended or the time ran
+        out)."""
+        import socket
+        import time
+        until = time.monotonic() + timeout
+        while True:
+            while b'\n' in self.buffer:
+                line, self.buffer = self.buffer.split(b'\n', 1)
+                try:
+                    message = json.loads(line)
+                except ValueError:
+                    continue
+                if message.get('type') == 'shots_done':
+                    if message.get('failed'):
+                        raise RuntimeError(f'a picture failed: see {self.scene.parent/"viewer.log"}')
+                    return
+            if self.hidden.poll() is not None:
+                self._failed(f'the Godot viewer ended with {self.hidden.poll()}')
+            if time.monotonic() > until:
+                self._failed(f'no picture within {timeout} s')
+            try:
+                got = self.link.recv(65536)
+            except (TimeoutError, socket.timeout):
+                continue
+            except OSError:
+                got = b''
+            if not got:
+                self._failed('the Godot viewer closed its link')
+            self.buffer += got
+
+    def _failed(self, why):
+        log = self.scene.parent/'viewer.log' if self.scene else None
+        lines = [line for line in (log.read_text(encoding='utf-8', errors='replace').splitlines()
+                                   if log and log.is_file() else []) if line.startswith('VIEWER failed')]
+        self.close()
+        raise RuntimeError('; '.join(lines) or (why + (f': see {log}' if log else '')))
+
+    def close(self):
+        """The viewer ended and the map copies removed."""
+        for item in (self.link, self.listener):
+            if item is not None:
+                try:
+                    item.close()
+                except OSError:
+                    pass
+        if self.hidden is not None:
+            self.hidden.stop()
+        if self.hidden is not None or self.link is not None:
+            remove_copies()
+        self.hidden = self.listener = self.link = None
+        self.key = None
+        self.buffer = b''
+
+
 def top_picture(name, size):
     """The whole map seen from above, `size` pixels along its longer side (the build's minimap, mw battle's plots):
     a PIL image, from one shot of the viewer."""
