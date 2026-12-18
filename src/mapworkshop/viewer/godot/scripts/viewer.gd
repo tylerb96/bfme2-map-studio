@@ -781,7 +781,7 @@ func _serve_stream(message: Dictionary) -> void:
 	_stream_size = Vector2i(int(size[0]), int(size[1]))
 	if _shots.is_empty():
 		get_window().size = _stream_size
-	if _mode != "edit":
+	if _mode != "edit" and _mode != "test":          # a test goes on under the stream (PictureServer.test)
 		_set_mode("edit")
 	_fixed = true
 	_stream_fps = int(message.get("fps", 30))
@@ -798,6 +798,36 @@ func _serve_views(message: Dictionary) -> void:
 	for key in LIVE_VIEWS:
 		if views.has(key) and bool(views[key]) != bool(_views.get(key, false)):
 			_switch_view(key, bool(views[key]))
+
+
+## The streaming program's mouse and keys, for Test mode (selecting and ordering units, its panel): events
+## [{kind: "button", button: 1 left | 2 right | 3 middle, pressed, x, y, shift}, {kind: "motion", x, y},
+## {kind: "key", key: "X" | "Escape", pressed}], x and y in the streamed picture's pixels.
+func _serve_input(message: Dictionary) -> void:
+	for e in message.get("events", []):
+		var at := Vector2(float(e.get("x", 0)), float(e.get("y", 0)))
+		var event: InputEvent = null
+		match String(e.get("kind", "")):
+			"button":
+				var b := InputEventMouseButton.new()
+				b.button_index = int(e.get("button", 1)) as MouseButton
+				b.pressed = bool(e.get("pressed", false))
+				b.shift_pressed = bool(e.get("shift", false))
+				b.position = at
+				b.global_position = at
+				event = b
+			"motion":
+				var m := InputEventMouseMotion.new()
+				m.position = at
+				m.global_position = at
+				event = m
+			"key":
+				var k := InputEventKey.new()
+				k.keycode = OS.find_keycode_from_string(String(e.get("key", "")))
+				k.pressed = bool(e.get("pressed", true))
+				event = k
+		if event != null:
+			get_viewport().push_input(event, true)
 
 
 ## The page's camera (camera: number, eye, target, fov across, near, far; size [w, h] when the page's view changed
@@ -941,8 +971,10 @@ func _enter_test(message: Dictionary) -> void:
 	var error := test.start(_fs, String(message.map), message.slots, _camera)
 	if not error.is_empty():
 		test.queue_free()
-		_frame.toast("failed", "Test mode did not start", error, 10)
-		_frame.bar.set_mode(_mode)
+		if _frame != null:
+			_frame.toast("failed", "Test mode did not start", error, 10)
+			_frame.bar.set_mode(_mode)
+		_send({"type": "test_started", "failed": true, "error": error})
 		return
 	_test = test
 	_experiments.clear()
@@ -953,9 +985,11 @@ func _enter_test(message: Dictionary) -> void:
 		_objects_node.visible = false
 	_overlay.visible = false
 	_overlays.show_starts(false)
-	_frame.set_test_mode(true)
-	_frame.toast("done", "Test mode", "the game runs (%.1f s to start): left button selects, right orders" % [
-		(Time.get_ticks_msec() - started) / 1000.0], 5)
+	if _frame != null:
+		_frame.set_test_mode(true)
+		_frame.toast("done", "Test mode", "the game runs (%.1f s to start): left button selects, right orders" % [
+			(Time.get_ticks_msec() - started) / 1000.0], 5)
+	_send({"type": "test_started", "ms": Time.get_ticks_msec() - started})
 	print("VIEWER mode test")
 
 
@@ -969,7 +1003,8 @@ func _leave_test() -> void:
 		_objects_node.visible = _views.get("objects", true)
 	_overlay.visible = _views.get("marks", true)
 	_overlays.show_starts(_views.get("starts", false))
-	_frame.set_test_mode(false)
+	if _frame != null:
+		_frame.set_test_mode(false)
 	_experiments.bind_map(_objects_node)
 	print("VIEWER mode edit")
 
@@ -1188,6 +1223,11 @@ func _serve_link() -> void:
 				_serve_camera(message)
 			"set_views":
 				_serve_views(message)
+			"test_off":
+				if _test != null:
+					_leave_test()
+			"input":
+				_serve_input(message)
 			"reload":
 				_reload(String(message.get("scene", _scene_path)), bool(message.get("new_map", false)),
 					String(message.get("what", "")))

@@ -362,7 +362,8 @@ class PictureServer:
     It also streams the view live (an editor showing the engine's picture): show() opens a map without a picture,
     stream() starts or stops the frames, each handed to on_frame(message, jpeg bytes) on the link's reader thread,
     message {camera, w, h, n}; camera() moves the camera, and the frames drawn from it carry its number;
-    views() sets what it shows (shadows, grass, weather ...) and its Quality.
+    views() sets what it shows (shadows, grass, weather ...) and its Quality. test() runs the map as a game
+    (Test mode) under the stream, input() passes it the page's mouse and keys, test_off() ends it.
 
     close() ends the viewer; so does the end of this process, because the viewer quits when its link closes.
     One picture at a time: callers in several threads hold their own lock (camera() and stream() may come from
@@ -373,6 +374,8 @@ class PictureServer:
         self.progress = progress
         self.hidden = self.listener = self.link = None
         self.key = self.surface = self.scene = None
+        self.archives = []                            # mounted when the viewer starts (Test mode's packed map)
+        self.packed = None                            # (map file, its SHA-256) packed into them
         self.port = 0
         self.on_frame = None
         self.messages = None
@@ -438,6 +441,54 @@ class PictureServer:
             message['quality'] = str(quality)
         self._send(message)
 
+    def test(self, name, slots, size=(1280, 800), switches=None, timeout=300):
+        """Test mode (the viewer's test_mode.gd) on map `name`: the map run as a game on OpenBFME's GameWorld, the
+        units selected and ordered with input(). `slots`: GameWorld's line-up (openbfme.world_slots' form). The game
+        finds a map only in the archives mounted when the viewer starts, so a map not packed yet (or changed since)
+        is packed (openbfme.pack_for_test) and the viewer started again on it (as long as a first start); then it
+        streams as before, if it was. Returns the seconds the game took to load; RuntimeError when it didn't."""
+        import hashlib
+        import queue
+        import time
+        map_path = project.map_path(name)
+        identity = (str(map_path.resolve()), hashlib.sha256(map_path.read_bytes()).hexdigest())
+        if identity != self.packed or not self.alive():
+            self.archives = openbfme.pack_for_test(map_path, map_path.stem, map_path.stem)
+            self.packed = identity
+            self.close()
+        self._open(name, [], size, switches, timeout)
+        while True:                                    # what the link said before
+            try:
+                self.messages.get_nowait()
+            except queue.Empty:
+                break
+        self._send(dict(type='test_mode', map=map_path.stem, slots=list(slots)))
+        until = time.monotonic() + timeout
+        while True:
+            try:
+                message = self.messages.get(timeout=0.25)
+            except queue.Empty:
+                if self.hidden.poll() is not None or time.monotonic() > until:
+                    self._failed('Test mode did not start')
+                continue
+            if message is None:
+                self._failed('the Godot viewer closed its link')
+            if message.get('type') == 'test_started':
+                if message.get('failed'):
+                    raise RuntimeError(f"Test mode did not start: {message.get('error', '')}")
+                return message.get('ms', 0) / 1000
+
+    def test_off(self):
+        """Test mode ended: the game goes, the map's still objects come back."""
+        self._send(dict(type='test_off'))
+
+    def input(self, events):
+        """Mouse and keys for Test mode, in the streamed picture's pixels: [{kind: 'button', button: 1 left |
+        2 right | 3 middle, pressed, x, y, shift}, {kind: 'motion', x, y}, {kind: 'key', key: 'X' | 'Escape',
+        pressed}]. The left button selects (a click or a box), a right click orders, X stops, Escape lets go; the
+        test's panel (pause, speed, paths) takes clicks too."""
+        self._send(dict(type='input', events=list(events)))
+
     def camera(self, number, eye, target, fov, near=10.0, far=50000.0, size=None):
         """The camera at `eye` looking at `target` (map coordinates: x east, y north, z up), `fov` degrees across;
         the frames drawn from it carry `number`. `size` [w, h] resizes the view."""
@@ -467,7 +518,7 @@ class PictureServer:
         log = path.parent/'viewer.log'
         log.unlink(missing_ok=True)
         self.hidden = start_hidden([str(console), '--log-file', str(log), '--path', str(openbfme.VIEWER), '--',
-                                    f'--scene={path}'], openbfme.environment([]), openbfme.HOME)
+                                    f'--scene={path}'], openbfme.environment(self.archives), openbfme.HOME)
         self.listener.settimeout(0.25)
         until = time.monotonic() + 60
         link = None
