@@ -781,6 +781,8 @@ func _serve_stream(message: Dictionary) -> void:
 	_stream_size = Vector2i(int(size[0]), int(size[1]))
 	if _shots.is_empty():
 		get_window().size = _stream_size
+	# the panels drawn in the picture (Test mode's) at a size that fits a small page view
+	get_window().content_scale_factor = clampf(_stream_size.x / 1500.0, 0.55, 1.0)
 	if _mode != "edit" and _mode != "test":          # a test goes on under the stream (PictureServer.test)
 		_set_mode("edit")
 	_fixed = true
