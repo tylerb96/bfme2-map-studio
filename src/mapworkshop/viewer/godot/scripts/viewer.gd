@@ -47,6 +47,8 @@ const VIEWS := [
 	["clouds", "Cloud shadows", true, "atmosphere", "Effects"]]
 const ProLensEffect := preload("res://scripts/pro_lens_effect.gd")   # the pinned engine's (engine_adapter.RESOURCES)
 const COPY_VIEWS := ["units", "limits"]       # the switches the map's copy carries (render.godot.preview_map)
+## The switches a program streaming the view may set (set_views: PictureServer.views)
+const LIVE_VIEWS := ["objects", "water", "roads", "grass", "shadows", "fog", "clouds", "grid", "border", "starts"]
 const CURSORS := {"draw": Input.CURSOR_CROSS, "move": Input.CURSOR_MOVE, "rotate": Input.CURSOR_DRAG,
 	"ew": Input.CURSOR_HSIZE, "ns": Input.CURSOR_VSIZE, "nesw": Input.CURSOR_BDIAGSIZE, "nwse": Input.CURSOR_FDIAGSIZE}
 
@@ -786,6 +788,18 @@ func _serve_stream(message: Dictionary) -> void:
 	_stream.start(_stream_fps, float(message.get("quality", 0.7)))
 
 
+## The streaming program's display choices: view switches (views: {name: on}, LIVE_VIEWS only) and a Quality
+## preset for this run (quality: one of ViewerQuality.NAMES). They last until the viewer quits.
+func _serve_views(message: Dictionary) -> void:
+	var quality := String(message.get("quality", ""))
+	if not quality.is_empty() and quality != _quality:
+		set_quality(quality)
+	var views: Dictionary = message.get("views", {})
+	for key in LIVE_VIEWS:
+		if views.has(key) and bool(views[key]) != bool(_views.get(key, false)):
+			_switch_view(key, bool(views[key]))
+
+
 ## The page's camera (camera: number, eye, target, fov across, near, far; size [w, h] when the page's view changed
 ## size): the frames drawn from it carry its number.
 func _serve_camera(message: Dictionary) -> void:
@@ -1172,6 +1186,8 @@ func _serve_link() -> void:
 				_serve_stream(message)
 			"camera":
 				_serve_camera(message)
+			"set_views":
+				_serve_views(message)
 			"reload":
 				_reload(String(message.get("scene", _scene_path)), bool(message.get("new_map", false)),
 					String(message.get("what", "")))

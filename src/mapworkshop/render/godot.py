@@ -361,7 +361,8 @@ class PictureServer:
 
     It also streams the view live (an editor showing the engine's picture): show() opens a map without a picture,
     stream() starts or stops the frames, each handed to on_frame(message, jpeg bytes) on the link's reader thread,
-    message {camera, w, h, n}; camera() moves the camera, and the frames drawn from it carry its number.
+    message {camera, w, h, n}; camera() moves the camera, and the frames drawn from it carry its number;
+    views() sets what it shows (shadows, grass, weather ...) and its Quality.
 
     close() ends the viewer; so does the end of this process, because the viewer quits when its link closes.
     One picture at a time: callers in several threads hold their own lock (camera() and stream() may come from
@@ -427,6 +428,15 @@ class PictureServer:
             self.on_frame = on_frame
         self._send(dict(type='stream', on=bool(on), size=[int(size[0]), int(size[1])], fps=int(fps),
                         quality=float(quality)))
+
+    def views(self, views=None, quality=None):
+        """The streamed view's display: view switches {name: on} (objects, water, roads, grass, shadows, fog,
+        clouds, grid, border, starts; the viewer's VIEWS) and a Quality preset for this run (viewer_quality.gd
+        NAMES: Very Low ... Ultra High). They last until the viewer quits, across maps read again."""
+        message = dict(type='set_views', views={str(k): bool(v) for k, v in (views or {}).items()})
+        if quality:
+            message['quality'] = str(quality)
+        self._send(message)
 
     def camera(self, number, eye, target, fov, near=10.0, far=50000.0, size=None):
         """The camera at `eye` looking at `target` (map coordinates: x east, y north, z up), `fov` degrees across;

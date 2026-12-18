@@ -49,7 +49,10 @@ picture; `stream(True, size, fps, quality, on_frame)` starts the frames, each
 a JPEG handed to `on_frame(message, jpeg)` on the link's reader thread (the
 message carries the camera's number and the frame's size); `camera(number,
 eye, target, fov)` moves the camera, and the frames drawn from it carry its
-number, so a page can drop frames from an older camera. After an edit that
+number, so a page can drop frames from an older camera. `views({'shadows':
+True, 'grass': True}, quality='High')` sets what the stream shows (objects,
+water, roads, grass, shadows, weather, clouds, grid, border, starting
+positions) and its Quality preset until the viewer quits. After an edit that
 changed only the ground, `show(name, terrain_only=True)` builds the terrain
 again and keeps the objects (about a second instead of five). The stream
 pauses while the viewer takes pictures and comes back at the same size and
