@@ -273,7 +273,7 @@ of the units selected. The marks and their tools are put away meanwhile;
 | Esc | let go of the selection |
 | Middle drag | orbit (the left drag is the box); the right drag still pans, the wheel and the keys move the camera, but Z and X do not zoom |
 
-The panel at the top left pauses the game, sets its speed (0.5 to 4 times)
+The panel at the top left pauses the game, sets its speed (0.5 to 20 times)
 and draws **Paths**: the path each unit's AI follows, live, for the selected
 units (and their battalions' members) or for every unit. A path runs from the
 unit through the nodes still ahead to a cross at its end, the nodes behind it
@@ -282,6 +282,17 @@ is blocked. A unit or battalion is drawn thick, a battalion's members thin.
 The game reads them from each unit's movement code
 (`GameWorld.get_object_path`, a commit on the [pin](guide/testing-in-game.md#the-pin-and-a-clean-submodule)). The first start takes about five seconds, while the game's objects
 load.
+
+A program driving the viewer (`render.godot.PictureServer.test`) can instead
+start a skirmish as the game's lobby does, `GameWorld.prepare_new_game` and
+`start_new_game` with `native.openbfme.skirmish_message`: each side's fortress
+and starting army placed, the starting cash, and a computer player (easy to
+brutal) in every seat that is not human. With every seat a computer player the
+map plays itself, an AI battle to watch; the game builds its own terrain, so
+the viewer's is hidden meanwhile. `test_speed` sets the speed and pause,
+`test_report` how it stands (game time, kills, each player's objects standing,
+the AI's tasks). The game logic runs 5 frames a game second: 20 times is 100 a
+second, which two computer players keep up with and six about half.
 
 The game reads the map from an archive the companion packs when the viewer
 starts ([native/openbfme.py](../src/mapworkshop/native/openbfme.py),

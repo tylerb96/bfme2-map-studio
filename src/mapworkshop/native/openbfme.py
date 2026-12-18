@@ -654,6 +654,46 @@ def world_slots(project):
                  team=s['team'] if s['team'] >= 0 else i, start_index=i) for i, s in enumerate(seats)]
 
 
+
+AI_LEVELS = dict(easy=2, medium=3, hard=4, brutal=5)     # retail lobby slot states (GameInfo.h); 6 is a human
+
+
+def player_template_index(faction):
+    """The game's PlayerTemplate number of `faction` ('Men' or 'FactionMen'): its place in playertemplate.ini, as
+    a lobby slot names it. ValueError for one the game doesn't have or that isn't playable."""
+    from mapworkshop.assets.library import GameAssets
+    name = faction if faction.startswith('Faction') else 'Faction' + faction
+    text = GameAssets.shared().ini_text('playertemplate.ini')
+    names = re.findall(r'(?mi)^PlayerTemplate\s+(\w+)', text)
+    if name not in names:
+        raise ValueError(f'the game has no faction {name}')
+    block = re.search(r'(?msi)^PlayerTemplate\s+' + name + r'\b(.*?)^End\b', text)
+    if not block or not re.search(r'(?mi)^\s*PlayableSide\s*=\s*Yes', block.group(1)):
+        raise ValueError(f'{name} is not a playable side')
+    return names.index(name)
+
+
+def skirmish_message(name, seats, seed, starting_cash=2000):
+    """GameWorld.prepare_new_game's message for a skirmish on the map packed as maps/<name>/ (pack_for_test): the
+    game as the lobby starts it, each side's fortress and starting army placed and every AI seat's brain on. `seats`:
+    [{faction: 'Men', ai: 'easy' | 'medium' | 'hard' | 'brutal' (None: a human), team: -1 (its own) or a number}],
+    one per start in order, at most 8. The viewer's Test mode runs it (test_mode.gd, options.skirmish); with every
+    seat an AI the map plays itself."""
+    if not 1 <= len(seats) <= 8:
+        raise ValueError('a skirmish has 1 to 8 seats')
+    slots = [dict(state=1, name='Closed', accepted=True, color=-1, start_pos=-1, player_template=-1, team=-1)
+             for _ in range(8)]
+    for i, seat in enumerate(seats):
+        ai = seat.get('ai')
+        state = AI_LEVELS[ai] if ai else 6
+        slots[i] = dict(state=state, name=f'AI {i + 1}' if ai else 'Player', accepted=True, color=i, start_pos=i,
+                        player_template=player_template_index(seat.get('faction') or 'Men'),
+                        team=int(seat.get('team', -1)))
+    return dict(mode='skirmish', difficulty=1, rank_points=0, map_crc=0, map_size=0, map_mask=0,
+                map=f'maps/{name}/{name}.map'.lower(), seed=int(seed), starting_cash=int(starting_cash),
+                simulation_profile=1, slots=slots)      # 1: Uber, the profile Test mode runs (test_mode.gd)
+
+
 # Running it ---------------------------------------------------------------------------
 def asset_packs():
     """Local cosmetic art folders, shared by the Studio viewer and game launches."""

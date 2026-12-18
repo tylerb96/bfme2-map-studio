@@ -8,6 +8,9 @@
 ## there (Shift: a waypoint after the last); right click a unit of another owner: attack it. X stops, Esc lets go.
 ## The camera stays the Edit camera; its left drag is the box here, so the middle drag orbits.
 ##
+## A slot that is not human is the game's skirmish AI: with every slot so, the map plays itself (an AI battle, to
+## watch at up to 20 times the speed: the logic runs 5 frames a game second, so 20x is 100 a second).
+##
 ## Paths (the panel): the path each unit's AI follows, live (GameWorld.get_object_path, its AIMover's): from the unit
 ## through the nodes still ahead to the last, the nodes behind it faint, its goal a cross; orange while it waits for the
 ## pathfinder, red while it is blocked. A unit or battalion standing on its own is drawn thick, a battalion's members thin.
@@ -23,6 +26,7 @@ const WAITING := Color(1.0, 0.55, 0.15)     # waiting for the pathfinder
 const BLOCKED := Color(0.95, 0.3, 0.25)
 const LIFT := 3.0                           # map units over the ground, so the lines are not under it
 const PATHS := ["Off", "Selected", "All"]   # whose paths are drawn
+const SPEEDS := [0.5, 1.0, 2.0, 4.0, 10.0, 20.0]
 const KEYS := "Left click / drag  select (Shift adds)     Right click  move, or attack a unit (Shift: waypoint)     X  stop     Esc  let go     Middle drag  orbit"
 
 var world: Node                # the GameWorld
@@ -43,7 +47,7 @@ var paths := "Selected"       # PATHS
 
 ## The game on `map` (the archive's maps\<map>\) with these slots, over the viewer's file system `fs`. An empty string
 ## when it runs, else why not.
-func start(fs: RefCounted, map: String, slots: Array, camera: Camera3D) -> String:
+func start(fs: RefCounted, map: String, slots: Array, camera: Camera3D, options: Dictionary = {}) -> String:
 	_camera = camera
 	world = ClassDB.instantiate("GameWorld")
 	var setup: Dictionary = world.setup(fs)
@@ -52,7 +56,19 @@ func start(fs: RefCounted, map: String, slots: Array, camera: Camera3D) -> Strin
 	var profile: Dictionary = world.set_simulation_profile("uber")
 	if not profile.ok:
 		return "Uber mode did not start: %s" % [profile.get("error", "unknown error")]
-	var rep: Dictionary = world.load_map(map, {"slots": slots})
+	var rep: Dictionary
+	if options.has("skirmish"):
+		# a skirmish as the game starts one (each side's fortress and starting army, the cash, the AI players'
+		# brains): GameWorld.prepare_new_game's message, its slots retail lobby slots (state 2..5 an AI, 6 human)
+		var prepared: Dictionary = world.prepare_new_game(options.skirmish)
+		if not prepared.ok:
+			return "the skirmish was not set up: %s" % [", ".join(PackedStringArray(prepared.get("errors", []).slice(0, 3)))]
+		rep = world.start_new_game({"logic_thread": false, "max_frames_per_advance": 40})
+	else:
+		var load_options := {"slots": slots, "max_frames_per_advance": 40}   # 20x at 15 frames a second keeps up
+		if options.has("starting_money"):
+			load_options["starting_money"] = int(options.starting_money)
+		rep = world.load_map(map, load_options)
 	if not rep.ok:
 		return "the game did not start: %s" % [", ".join(PackedStringArray(rep.get("errors", []).slice(0, 3)))]
 	add_child(world)
@@ -93,9 +109,9 @@ func _build_ui() -> void:
 	row.add_child(_pause_button)
 	_speed_button = OptionButton.new()
 	_speed_button.focus_mode = Control.FOCUS_NONE
-	for s in [0.5, 1.0, 2.0, 4.0]:
+	for s in SPEEDS:
 		_speed_button.add_item("%sx" % [s], int(s * 10))
-	_speed_button.select(1)
+	_speed_button.select(SPEEDS.find(speed))
 	_speed_button.item_selected.connect(func(index: int) -> void: speed = _speed_button.get_item_id(index) / 10.0)
 	row.add_child(_speed_button)
 	var paths_label := Label.new()
@@ -126,6 +142,46 @@ func _build_ui() -> void:
 func show_panel(on: bool) -> void:
 	if _panel != null:
 		_panel.visible = on
+
+
+## The game's speed, one of SPEEDS (the nearest).
+func set_speed(s: float) -> void:
+	var best := 1
+	for i in SPEEDS.size():
+		if absf(SPEEDS[i] - s) < absf(SPEEDS[best] - s):
+			best = i
+	speed = SPEEDS[best]
+	if _speed_button != null:
+		_speed_button.select(best)
+
+
+## How the game stands: game seconds, kills, per player its objects standing and their health, and the AI's
+## tasks by the game's player index.
+func report() -> Dictionary:
+	var out := {"frame": world.get_frame(), "seconds": world.get_frame() / 5.0, "speed": speed, "paused": paused}
+	var combat: Dictionary = world.get_combat_report()
+	out["kills"] = int(combat.get("kills", 0)) if combat.get("ok", false) else 0
+	var players := {}
+	for id in world.get_object_ids():
+		var o: Dictionary = world.get_object(id)
+		if not o.get("ok", false) or o.get("destroyed", false):
+			continue
+		var owner := String(o.get("owner", ""))
+		if not owner.begins_with("Player_"):
+			continue
+		var p: Dictionary = players.get(owner, {"objects": 0, "health": 0.0})
+		p.objects += 1
+		p.health += float(o.get("health", 0.0))
+		players[owner] = p
+	out["players"] = players
+	var ai := {}                                  # the AI's tasks: player index (the game's) -> their kinds
+	for task in world.get_ai_report():
+		var key := str(int(task.get("player", -1)))
+		var kinds: Array = ai.get(key, [])
+		kinds.append(String(task.get("kind", "")))
+		ai[key] = kinds
+	out["ai"] = ai
+	return out
 
 
 func set_paused(on: bool) -> void:

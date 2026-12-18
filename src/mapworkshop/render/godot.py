@@ -441,12 +441,14 @@ class PictureServer:
             message['quality'] = str(quality)
         self._send(message)
 
-    def test(self, name, slots, size=(1280, 800), switches=None, timeout=300):
+    def test(self, name, slots, size=(1280, 800), switches=None, timeout=300, options=None, speed=None):
         """Test mode (the viewer's test_mode.gd) on map `name`: the map run as a game on OpenBFME's GameWorld, the
         units selected and ordered with input(). `slots`: GameWorld's line-up (openbfme.world_slots' form). The game
         finds a map only in the archives mounted when the viewer starts, so a map not packed yet (or changed since)
         is packed (openbfme.pack_for_test) and the viewer started again on it (as long as a first start); then it
-        streams as before, if it was. Returns the seconds the game took to load; RuntimeError when it didn't."""
+        streams as before, if it was. A slot with human False is the game's skirmish AI (every slot so: the map
+        plays itself). `options`: {starting_money}; `speed`: the game's speed (test_speed). Returns the seconds
+        the game took to load; RuntimeError when it didn't."""
         import hashlib
         import queue
         import time
@@ -462,7 +464,10 @@ class PictureServer:
                 self.messages.get_nowait()
             except queue.Empty:
                 break
-        self._send(dict(type='test_mode', map=map_path.stem, slots=list(slots)))
+        message = dict(type='test_mode', map=map_path.stem, slots=list(slots), options=dict(options or {}))
+        if speed is not None:
+            message['speed'] = float(speed)
+        self._send(message)
         until = time.monotonic() + timeout
         while True:
             try:
@@ -477,6 +482,31 @@ class PictureServer:
                 if message.get('failed'):
                     raise RuntimeError(f"Test mode did not start: {message.get('error', '')}")
                 return message.get('ms', 0) / 1000
+
+    def test_speed(self, speed, paused=None):
+        """The test game's speed (0.5 to 20, the nearest of test_mode.gd's SPEEDS); paused True / False."""
+        message = dict(type='test_speed', speed=float(speed))
+        if paused is not None:
+            message['paused'] = bool(paused)
+        self._send(message)
+
+    def test_report(self, timeout=10):
+        """How the test game stands (test_mode.gd report()): {frame, seconds, speed, paused, kills, players:
+        {Player_N: {objects, health}}, ai: {player index: [task kinds]}}; {} when no test runs."""
+        self._send(dict(type='test_report'))
+        import queue
+        import time
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            try:
+                message = self.messages.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if message is None:
+                self._failed('the Godot viewer closed its link')
+            if message.get('type') == 'test_report':
+                return message.get('report') or {}
+        raise RuntimeError('no test report within %s s' % timeout)
 
     def test_off(self):
         """Test mode ended: the game goes, the map's still objects come back."""

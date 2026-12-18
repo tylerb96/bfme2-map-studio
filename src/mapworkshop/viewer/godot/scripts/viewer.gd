@@ -970,7 +970,7 @@ func _enter_test(message: Dictionary) -> void:
 	var test := TestMode.new()
 	add_child(test)
 	var started := Time.get_ticks_msec()
-	var error := test.start(_fs, String(message.map), message.slots, _camera)
+	var error := test.start(_fs, String(message.map), message.slots, _camera, message.get("options", {}))
 	if not error.is_empty():
 		test.queue_free()
 		if _frame != null:
@@ -985,12 +985,16 @@ func _enter_test(message: Dictionary) -> void:
 	_send({"type": "tool", "tool": null})
 	if _objects_node != null:
 		_objects_node.visible = false
+	if _root != null and message.get("options", {}).has("skirmish"):
+		_root.visible = false                      # a skirmish start builds the game's own terrain: one ground, not two
 	_overlay.visible = false
 	_overlays.show_starts(false)
 	if _frame != null:
 		_frame.set_test_mode(true)
 		_frame.toast("done", "Test mode", "the game runs (%.1f s to start): left button selects, right orders" % [
 			(Time.get_ticks_msec() - started) / 1000.0], 5)
+	if message.has("speed"):
+		test.set_speed(float(message.speed))
 	_send({"type": "test_started", "ms": Time.get_ticks_msec() - started})
 	print("VIEWER mode test")
 
@@ -1001,6 +1005,8 @@ func _leave_test() -> void:
 	_test = null
 	_mode = "edit"
 	_drag = ""
+	if _root != null:
+		_root.visible = _views.get("terrain", true)
 	if _objects_node != null:
 		_objects_node.visible = _views.get("objects", true)
 	_overlay.visible = _views.get("marks", true)
@@ -1230,6 +1236,13 @@ func _serve_link() -> void:
 					_leave_test()
 			"input":
 				_serve_input(message)
+			"test_speed":
+				if _test != null:
+					_test.set_speed(float(message.speed))
+					if message.has("paused"):
+						_test.set_paused(bool(message.paused))
+			"test_report":
+				_send({"type": "test_report", "report": _test.report() if _test != null else {}})
 			"reload":
 				_reload(String(message.get("scene", _scene_path)), bool(message.get("new_map", false)),
 					String(message.get("what", "")))
