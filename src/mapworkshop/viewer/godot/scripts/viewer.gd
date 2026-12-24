@@ -64,6 +64,7 @@ var _root: Node3D
 var _camera: Camera3D
 var _world_env: WorldEnvironment
 var _sun: DirectionalLight3D
+var _water: WaterView                                 # the standing water's look and its mirrored camera
 var _shadow_lighting: Dictionary = {}
 var _experiments = preload("res://scripts/experiments.gd").new()
 var _active_asset_packs := PackedStringArray()
@@ -400,6 +401,7 @@ func _build_map() -> Dictionary:
 	_objects_node = objects
 	add_child(objects)
 	_apply_lighting(object_report)
+	_build_water()                                     # again, in this map's light
 	_overlays.build(_surface, Vector2(_scene.playable[0], _scene.playable[1]), int(_scene.surface.border))
 	_overlays.set_starts(_scene.get("starts", []), _surface)
 	_build_falling()
@@ -407,6 +409,14 @@ func _build_map() -> Dictionary:
 	_experiments.bind_map(_objects_node, _test != null)
 	return {"terrain_ms": built_terrain - started, "objects_ms": Time.get_ticks_msec() - built_terrain,
 		"objects": int(object_report.objects.total), "errors": report.errors.size() + object_report.errors.size()}
+
+
+## The standing water as the game draws it, on the terrain just built.
+func _build_water() -> void:
+	if _water == null:
+		_water = WaterView.new()
+		add_child(_water)
+	_water.build(_root, _scene.get("water"), _scene_path.get_base_dir(), _shadow_lighting)
 
 
 ## The scene's rain or snow in place of the one before.
@@ -442,6 +452,7 @@ func _build_terrain() -> bool:
 		_root.queue_free()
 	_root = built
 	add_child(_root)
+	_build_water()
 	return true
 
 
@@ -594,6 +605,8 @@ func _advance(time: float) -> void:
 		if _overlays != null:
 			_overlays.advance(step)
 		_clock += step
+	if _water != null:
+		_water.clock = _clock
 	if _test == null:
 		_experiments.sample(_clock)
 	if _falling != null:
@@ -657,6 +670,8 @@ static func _lens_changes(v: Dictionary) -> bool:
 ## when its lens changes the picture) or looking straight down on its top view's region, orthographic, north up.
 func _next_shot(frames: int) -> void:
 	var shot: Dictionary = _shots[0]
+	if _water != null:
+		_water.still = true
 	if shot.has("map") and String(shot.map) != String(_scene.map):
 		_scene.map = shot.map                          # mw item: each item on a map of its own
 		_scene.user_map = true
@@ -707,6 +722,8 @@ func _take_shot() -> void:
 	elif _save(String(shot.path)) != OK:
 		_shot_failed = true
 	if _shots.is_empty():
+		if _water != null:
+			_water.still = false
 		if _serving():
 			_send({"type": "shots_done", "failed": _shot_failed})
 			_shot_failed = false

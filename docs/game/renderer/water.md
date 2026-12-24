@@ -40,6 +40,15 @@ what water can do on a map: [water](../water.md).
   LUT (24-bit TGA, e.g. `LUTDepthTint.tga`) sampled at
   `(waterZ - groundZ) / max(waterZ, 1)`.
 
+- The viewer draws standing water this way (`render/water_look.py` reads each
+  area's water model, EnvironmentData and `ReflectionOn`; the viewer's
+  `water_view.gdshader` is `BumpSpecular` at High, for every technique), in
+  place of OpenBFME's flat sheet. A second camera mirrored about the first
+  area's height draws the reflection: the sky dome and all objects, not only
+  those with `CAN_CAST_REFLECTIONS`, uncut at the plane. Unlike the game it
+  measures the depth at every pixel, and its texture scales (100 map units
+  to one repeat) are an estimate. Not compared with game screenshots.
+
 ## Open questions
 
 - Water techniques other than BumpSpecular, BumpSpecular_M and PCA_L (the

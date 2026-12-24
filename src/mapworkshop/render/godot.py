@@ -40,6 +40,7 @@ from mapworkshop.mapkit.lines import inside
 from mapworkshop.native import openbfme
 from mapworkshop.render.camera import parse_view
 from mapworkshop.render.photo import fov_from_focal
+from mapworkshop.render.water_look import water_look
 
 SCENES = openbfme.HOME/'scenes'
 SIZE = (1600, 1000)
@@ -245,6 +246,8 @@ def scene(name, view=None, *, probes=(), shots=(), size=SIZE, check=False, port=
                 screenshots=str(RENDERS/'godot'), port=port, drive=drive or [], views=views or {},
                 fps=fps, **(extra or {}))
     data['falling'] = falling(map_path, preview, surface.playable, folder)
+    ini = map_path.with_name('map.ini')
+    data['water'] = water_look(map_data, ini.read_text(encoding='cp1252', errors='replace') if ini.is_file() else '', folder)
     if marks is not None:
         data['marks'] = marks(map_path, surface)
     if view:
