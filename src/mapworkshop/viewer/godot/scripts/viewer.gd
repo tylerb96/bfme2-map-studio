@@ -452,8 +452,44 @@ func _build_terrain() -> bool:
 		_root.queue_free()
 	_root = built
 	add_child(_root)
+	_light_roads()
 	_build_water()
 	return true
+
+
+## The roads in the sun. OpenBFME gives a road vertex the ground's vertex light, which leaves out the first light - the
+## sun - because the ground's shader adds it at each pixel; the road shader has none, so every road was drawn in the sky's
+## light alone, dark and blue. The sun is added here as the engine adds the others (HeightMapMesh::vertexLight).
+func _light_roads() -> void:
+	var roads := _root.get_node_or_null("Roads")
+	var lights: Array = _terrain.get_report().get("lighting", {}).get("terrain_lights", [])
+	if roads == null or lights.is_empty():
+		return
+	var from: Vector3 = lights[0].light_pos
+	var ray := Vector3(-from.x, -from.z, from.y)       # toward the sun, in Godot's frame (x, z, -y)
+	var sun: Vector3 = lights[0].diffuse
+	for road: MeshInstance3D in roads.get_children():
+		var old: ArrayMesh = road.mesh
+		var arrays := old.surface_get_arrays(0)
+		var points: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var colours: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+		var index: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+		var normals := PackedVector3Array()
+		normals.resize(points.size())
+		for i in range(0, index.size(), 3):
+			var n := (points[index[i + 1]] - points[index[i]]).cross(points[index[i + 2]] - points[index[i]])
+			n = n if n.y >= 0.0 else -n
+			for k in 3:
+				normals[index[i + k]] += n
+		for i in points.size():
+			var shade := clampf(ray.dot(normals[i].normalized()), 0.0, 1.0)
+			colours[i] = Color(minf(colours[i].r + shade * sun.x, 1.0), minf(colours[i].g + shade * sun.y, 1.0),
+				minf(colours[i].b + shade * sun.z, 1.0))
+		arrays[Mesh.ARRAY_COLOR] = colours
+		var lit := ArrayMesh.new()
+		lit.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		lit.surface_set_material(0, old.surface_get_material(0))
+		road.mesh = lit
 
 
 ## The View switches on what was just built (`keys`, else all): the layers shown, the overlays drawn and, from the
